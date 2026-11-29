@@ -1,7 +1,6 @@
 #include "common.cuh"
 
 #ifdef GGML_CUDA_CUDNN_SDPA
-bool ggml_cuda_h3_cudnn_sdpa_enabled(int device);
 bool ggml_cuda_try_cudnn_sdpa(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 #endif
 

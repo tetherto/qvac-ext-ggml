@@ -2137,12 +2137,12 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
     return use_mul_mat_vec_q;
 }
 
-#if defined(GGML_CUDA_CUDNN_SDPA) && !defined(GGML_CUDA_FORCE_MMQ)
+#ifndef GGML_CUDA_FORCE_MMQ
 static bool ggml_cuda_h3_bf16_projection_enabled(
         const ggml_backend_cuda_context & ctx, const ggml_tensor * weights, const ggml_tensor * input) {
     if (weights->type != GGML_TYPE_Q4_K || input->ne[1] < 1024 || input->ne[2] != 1 || input->ne[3] != 1 ||
         weights->ne[2] != 1 || weights->ne[3] != 1 || ctx.curr_stream_no != 0 ||
-        !ggml_cuda_h3_cudnn_sdpa_enabled(ctx.device)) {
+        ggml_cuda_info().devices[ctx.device].cc != GGML_CUDA_CC_DGX_SPARK) {
         return false;
     }
     constexpr char prefix[] = "model.diffusion_model.blocks.";
@@ -2208,7 +2208,7 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst);
         return;
     }
-#if defined(GGML_CUDA_CUDNN_SDPA) && !defined(GGML_CUDA_FORCE_MMQ)
+#ifndef GGML_CUDA_FORCE_MMQ
     if (dst->op_params[0] != GGML_PREC_F32 && ggml_cuda_h3_bf16_projection_enabled(ctx, src0, src1)) {
         static std::atomic_flag logged = ATOMIC_FLAG_INIT;
         if (!logged.test_and_set(std::memory_order_relaxed)) {
@@ -5785,20 +5785,16 @@ static int ggml_backend_cuda_physical_device_count(void) {
     return ggml_cuda_info().physical_device_count;
 }
 
-#ifdef GGML_CUDA_CUDNN_SDPA
-static bool ggml_backend_cuda_h3_cudnn_sdpa_enabled(ggml_backend_dev_t dev) {
+static bool ggml_backend_cuda_is_dgx_spark(ggml_backend_dev_t dev) {
     const auto * ctx = static_cast<const ggml_backend_cuda_device_context *>(dev->context);
-    return ggml_cuda_h3_cudnn_sdpa_enabled(ctx->device);
+    return ggml_cuda_info().devices[ctx->device].cc == GGML_CUDA_CC_DGX_SPARK;
 }
-#endif
 
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
-#ifdef GGML_CUDA_CUDNN_SDPA
-    if (strcmp(name, "ggml_backend_cuda_h3_cudnn_sdpa_enabled") == 0) {
-        return (void *) ggml_backend_cuda_h3_cudnn_sdpa_enabled;
+    if (strcmp(name, "ggml_backend_cuda_is_dgx_spark") == 0) {
+        return (void *) ggml_backend_cuda_is_dgx_spark;
     }
-#endif
     if (strcmp(name, "ggml_backend_cuda_physical_device_count") == 0) {
         return (void *) ggml_backend_cuda_physical_device_count;
     }

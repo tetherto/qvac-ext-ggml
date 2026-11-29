@@ -114,7 +114,7 @@ if (TARGET ggml-cuda AND GGML_CUDA_CUDNN_SDPA)
     add_test(NAME test-cuda-cudnn-sdpa-on COMMAND test-cuda-cudnn-sdpa --enabled)
     add_test(NAME test-cuda-cudnn-sdpa-default
              COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_H3_CUDNN_SDPA
-                     $<TARGET_FILE:test-cuda-cudnn-sdpa> --enabled)
+                     $<TARGET_FILE:test-cuda-cudnn-sdpa>)
     set_tests_properties(test-cuda-cudnn-sdpa-off PROPERTIES ENVIRONMENT "GGML_CUDA_H3_CUDNN_SDPA=0" SKIP_RETURN_CODE 77)
     set_tests_properties(test-cuda-cudnn-sdpa-on PROPERTIES ENVIRONMENT "GGML_CUDA_H3_CUDNN_SDPA=1" SKIP_RETURN_CODE 77)
     set_tests_properties(test-cuda-cudnn-sdpa-default PROPERTIES SKIP_RETURN_CODE 77)

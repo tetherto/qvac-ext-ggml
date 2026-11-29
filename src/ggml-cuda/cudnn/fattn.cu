@@ -123,9 +123,9 @@ void ggml_cuda_cudnn_sdpa_deleter::operator()(ggml_cuda_cudnn_sdpa_plan * plan) 
     delete plan;
 }
 
-bool ggml_cuda_h3_cudnn_sdpa_enabled(int device) {
+static bool ggml_cuda_h3_cudnn_sdpa_enabled(int device) {
     const char * enable = std::getenv("GGML_CUDA_H3_CUDNN_SDPA");
-    return (!enable || std::strcmp(enable, "1") == 0) &&
+    return enable && std::strcmp(enable, "1") == 0 &&
         ggml_cuda_info().devices[device].cc == GGML_CUDA_CC_DGX_SPARK;
 }
 
