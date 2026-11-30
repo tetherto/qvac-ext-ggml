@@ -2297,8 +2297,9 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst);
         return;
     }
+    const bool use_mmq = ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0);
 #ifndef GGML_CUDA_FORCE_MMQ
-    if (dst->op_params[0] != GGML_PREC_F32 && ggml_cuda_h3_bf16_projection_enabled(ctx, src0, src1)) {
+    if (use_mmq && dst->op_params[0] != GGML_PREC_F32 && ggml_cuda_h3_bf16_projection_enabled(ctx, src0, src1)) {
         if (ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_BF16, true>(ctx, src0, src1, dst)) {
             static std::atomic_flag logged = ATOMIC_FLAG_INIT;
             if (!logged.test_and_set(std::memory_order_relaxed)) {
@@ -2306,10 +2307,10 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
             }
             return;
         }
-        GGML_LOG_DEBUG("H3 BF16 cuBLAS scratch unavailable for %s. Using standard CUDA dispatch.\n", ggml_get_name(src0));
+        GGML_LOG_DEBUG("H3 BF16 cuBLAS scratch unavailable for %s. Falling back to MMQ.\n", ggml_get_name(src0));
     }
 #endif
-    if (ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
+    if (use_mmq) {
         ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst);
         return;
     }

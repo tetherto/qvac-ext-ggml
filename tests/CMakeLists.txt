@@ -126,7 +126,7 @@ if (TARGET ggml-cuda AND "GGML_CUDA_H3_FLASH_ATTN" IN_LIST ggml_cuda_definitions
         ENVIRONMENT "GGML_CUDA_DISABLE_GRAPHS=1" SKIP_RETURN_CODE 77)
 endif()
 
-if (TARGET ggml-cuda AND NOT GGML_CUDA_FORCE_MMQ)
+if (TARGET ggml-cuda AND NOT GGML_CUDA_FORCE_MMQ AND NOT GGML_CUDA_FORCE_CUBLAS)
     add_executable(test-cuda-h3-projection test-cuda-h3-projection.cpp)
     target_link_libraries(test-cuda-h3-projection PRIVATE ggml)
     if (GGML_BACKEND_DL)
