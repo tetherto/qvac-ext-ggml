@@ -14,16 +14,12 @@ namespace {
 constexpr int heads = 56, dim = 128;
 constexpr float kv_scale = 1.0f / 128.0f;
 const float scale = (1.0f / std::sqrt(float(dim))) / kv_scale;
-int cudnn_activations = 0;
 int flash_activations = 0;
 bool fused_key = false;
 bool fused_value = false;
 bool fused_output = false;
 
 void log_message(ggml_log_level, const char * message, void *) {
-    if (std::strstr(message, "cuDNN SDPA active:")) {
-        ++cudnn_activations;
-    }
     if (std::strstr(message, "Spark FlashAttention active:")) {
         ++flash_activations;
     }
@@ -235,13 +231,11 @@ int main(int argc, char ** argv) {
         return 77;
     }
     std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(ggml_backend_dev_init(dev, nullptr), ggml_backend_free);
-    const bool cudnn = argc > 1 && std::strcmp(argv[1], "--cudnn") == 0;
     const bool flash = argc > 1 && std::strcmp(argv[1], "--flash") == 0;
-    const bool optimized = cudnn || flash;
-    if (!backend || !run(backend.get(), 256, true, false) || cudnn_activations || flash_activations ||
-        !run(backend.get(), 256, false, optimized) || cudnn_activations != int(cudnn) || flash_activations != int(flash) ||
-        !run(backend.get(), 5912, false, optimized) || cudnn_activations != 2 * int(cudnn) ||
-        !run(backend.get(), 15435, false, optimized) || cudnn_activations != 3 * int(cudnn) ||
+    if (!backend || !run(backend.get(), 256, true, false) || flash_activations ||
+        !run(backend.get(), 256, false, flash) || flash_activations != int(flash) ||
+        !run(backend.get(), 5912, false, flash) ||
+        !run(backend.get(), 15435, false, flash) ||
         (flash && !run_fused_layout(backend.get()))) {
         return 1;
     }

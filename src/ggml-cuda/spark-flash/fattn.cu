@@ -133,15 +133,6 @@ bool flash_attn_enabled(const ggml_backend_cuda_context & ctx) {
     return enable && std::strcmp(enable, "1") == 0;
 }
 
-bool cudnn_opted_in() {
-#ifdef GGML_CUDA_CUDNN_SDPA
-    const char * enable = std::getenv("GGML_CUDA_H3_CUDNN_SDPA");
-    return enable && std::strcmp(enable, "1") == 0;
-#else
-    return false;
-#endif
-}
-
 bool valid_token_count(int64_t tokens) {
     return tokens >= 256 && uint64_t(tokens) <= max_scratch_bytes / scratch_bytes_per_token;
 }
@@ -258,7 +249,7 @@ bool ggml_cuda_try_h3_flash_attn(ggml_backend_cuda_context & ctx, ggml_tensor * 
 
 int ggml_cuda_try_h3_flash_attn_fusion(ggml_backend_cuda_context & ctx, const ggml_cgraph * graph, int i) {
     using namespace ggml_spark_flash_impl;
-    if (i + 1 >= graph->n_nodes || !flash_attn_enabled(ctx) || cudnn_opted_in()) {
+    if (i + 1 >= graph->n_nodes || !flash_attn_enabled(ctx)) {
         return 0;
     }
     auto * op = graph->nodes[i];

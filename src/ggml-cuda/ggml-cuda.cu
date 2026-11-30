@@ -981,12 +981,6 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
         CUDA_CHECK(cudaFree(h3_flash_workspace));
     }
 #endif
-#ifdef GGML_CUDA_CUDNN_SDPA
-    if (cudnn_sdpa) {
-        ggml_cuda_set_device(device);
-        cudnn_sdpa.reset();
-    }
-#endif
     if (copy_event != nullptr) {
         CUDA_CHECK(cudaEventDestroy(copy_event));
     }

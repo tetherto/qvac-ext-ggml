@@ -106,32 +106,24 @@ if (TARGET ggml-cuda)
     get_target_property(ggml_cuda_definitions ggml-cuda COMPILE_DEFINITIONS)
 endif()
 
-if (TARGET ggml-cuda AND (GGML_CUDA_CUDNN_SDPA OR "GGML_CUDA_H3_FLASH_ATTN" IN_LIST ggml_cuda_definitions))
-    add_executable(test-cuda-cudnn-sdpa test-cuda-cudnn-sdpa.cpp)
-    target_link_libraries(test-cuda-cudnn-sdpa PRIVATE ggml)
+if (TARGET ggml-cuda AND "GGML_CUDA_H3_FLASH_ATTN" IN_LIST ggml_cuda_definitions)
+    add_executable(test-cuda-h3-attention test-cuda-h3-attention.cpp)
+    target_link_libraries(test-cuda-h3-attention PRIVATE ggml)
     if (GGML_BACKEND_DL)
-        add_dependencies(test-cuda-cudnn-sdpa ggml-cuda)
+        add_dependencies(test-cuda-h3-attention ggml-cuda)
     else()
-        target_link_libraries(test-cuda-cudnn-sdpa PRIVATE ggml-cuda)
+        target_link_libraries(test-cuda-h3-attention PRIVATE ggml-cuda)
     endif()
     add_test(NAME test-cuda-h3-attention-ggml
-        COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_H3_CUDNN_SDPA --unset=GGML_CUDA_H3_FLASH_ATTN
-            $<TARGET_FILE:test-cuda-cudnn-sdpa>)
+        COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_H3_FLASH_ATTN
+            $<TARGET_FILE:test-cuda-h3-attention>)
     set_tests_properties(test-cuda-h3-attention-ggml PROPERTIES SKIP_RETURN_CODE 77)
-    if ("GGML_CUDA_H3_FLASH_ATTN" IN_LIST ggml_cuda_definitions)
-        add_test(NAME test-cuda-h3-attention-flash
-            COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_H3_CUDNN_SDPA
-                --unset=GGML_CUDA_DISABLE_FUSION
-                GGML_CUDA_H3_FLASH_ATTN=1
-                $<TARGET_FILE:test-cuda-cudnn-sdpa> --flash)
-        set_tests_properties(test-cuda-h3-attention-flash PROPERTIES
-            ENVIRONMENT "GGML_CUDA_DISABLE_GRAPHS=1" SKIP_RETURN_CODE 77)
-    endif()
-    if (GGML_CUDA_CUDNN_SDPA)
-        add_test(NAME test-cuda-h3-attention-cudnn COMMAND test-cuda-cudnn-sdpa --cudnn)
-        set_tests_properties(test-cuda-h3-attention-cudnn PROPERTIES
-            ENVIRONMENT "GGML_CUDA_H3_CUDNN_SDPA=1;GGML_CUDA_H3_FLASH_ATTN=1" SKIP_RETURN_CODE 77)
-    endif()
+    add_test(NAME test-cuda-h3-attention-flash
+        COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_DISABLE_FUSION
+            GGML_CUDA_H3_FLASH_ATTN=1
+            $<TARGET_FILE:test-cuda-h3-attention> --flash)
+    set_tests_properties(test-cuda-h3-attention-flash PROPERTIES
+        ENVIRONMENT "GGML_CUDA_DISABLE_GRAPHS=1" SKIP_RETURN_CODE 77)
 endif()
 
 if (TARGET ggml-vulkan)
