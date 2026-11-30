@@ -3605,6 +3605,15 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
 
     ggml_tensor * node = cgraph->nodes[i];
 
+#ifdef GGML_CUDA_H3_FLASH_ATTN
+    if (node->op == GGML_OP_FLASH_ATTN_EXT || node->op == GGML_OP_SCALE) {
+        const int nodes_skipped = ggml_cuda_try_h3_flash_attn_fusion(*cuda_ctx, cgraph, i);
+        if (nodes_skipped) {
+            return nodes_skipped;
+        }
+    }
+#endif
+
     // gated_delta_net -> cpy: scatter recurrent-state snapshots into the cache
     if (node->op == GGML_OP_GATED_DELTA_NET) {
         ggml_cuda_gated_delta_net_fused_cache fused_state_cpy;

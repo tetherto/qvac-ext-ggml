@@ -16,6 +16,9 @@ constexpr float kv_scale = 1.0f / 128.0f;
 const float scale = (1.0f / std::sqrt(float(dim))) / kv_scale;
 int cudnn_activations = 0;
 int flash_activations = 0;
+bool fused_key = false;
+bool fused_value = false;
+bool fused_output = false;
 
 void log_message(ggml_log_level, const char * message, void *) {
     if (std::strstr(message, "cuDNN SDPA active:")) {
@@ -24,6 +27,9 @@ void log_message(ggml_log_level, const char * message, void *) {
     if (std::strstr(message, "Spark FlashAttention active:")) {
         ++flash_activations;
     }
+    fused_key |= std::strstr(message, "H3 Spark fused K scale and cast preparation") != nullptr;
+    fused_value |= std::strstr(message, "H3 Spark fused V scale, permutation, and cast preparation") != nullptr;
+    fused_output |= std::strstr(message, "H3 Spark fused FlashAttention output conversion and scale") != nullptr;
     std::fputs(message, stderr);
 }
 
@@ -143,6 +149,74 @@ bool run(ggml_backend_t backend, int tokens, bool masked, bool optimized) {
     }
     return true;
 }
+
+// Compare the three default fusions with explicitly prepared K/V and a separate output scale.
+bool run_fused_layout(ggml_backend_t backend) {
+    constexpr int tokens = 384;
+    constexpr size_t count = size_t(dim) * tokens * heads;
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+        ggml_init({ggml_tensor_overhead() * 32 + 2 * ggml_graph_overhead_custom(32, false), nullptr, true}), ggml_free);
+    if (!ctx) {
+        return false;
+    }
+    auto * q = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, dim, tokens, heads);
+    auto * k = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, dim, tokens, heads);
+    auto * v = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, dim, heads, tokens);
+    auto * k_reference = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F16, dim, tokens, heads);
+    auto * v_reference = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F16, dim, tokens, heads);
+    auto * k_f16 = ggml_cast(ctx.get(), ggml_scale(ctx.get(), k, kv_scale), GGML_TYPE_F16);
+    auto * v_layout = ggml_rope_flux(ctx.get(), ggml_scale(ctx.get(), v, kv_scale), nullptr);
+    auto * v_f16 = ggml_cast(ctx.get(), v_layout, GGML_TYPE_F16);
+    auto * reference = ggml_flash_attn_ext(ctx.get(), q, k_reference, v_reference, nullptr, scale, 0, 0);
+    auto * attention = ggml_flash_attn_ext(ctx.get(), q, k_f16, v_f16, nullptr, scale, 0, 0);
+    ggml_flash_attn_ext_set_prec(reference, GGML_PREC_F32);
+    ggml_flash_attn_ext_set_prec(attention, GGML_PREC_F32);
+    auto * output = ggml_scale(ctx.get(), attention, 1.0f / kv_scale);
+    auto * reference_graph = ggml_new_graph_custom(ctx.get(), 32, false);
+    auto * fused_graph = ggml_new_graph_custom(ctx.get(), 32, false);
+    ggml_build_forward_expand(reference_graph, reference);
+    ggml_build_forward_expand(fused_graph, output);
+    std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer(
+        ggml_backend_alloc_ctx_tensors(ctx.get(), backend), ggml_backend_buffer_free);
+    if (!buffer) {
+        return false;
+    }
+
+    std::vector<float> qs(count), ks(count), vs(count);
+    std::vector<ggml_fp16_t> k_half(count), v_half(count);
+    for (int h = 0; h < heads; ++h) {
+        for (int t = 0; t < tokens; ++t) {
+            for (int d = 0; d < dim; ++d) {
+                const size_t i = d + size_t(dim) * (t + tokens * h);
+                const size_t packed = d + size_t(dim) * (h + heads * t);
+                qs[i] = d % 2 ? q1(t, h) : q0(t, h);
+                ks[i] = (d % 2 ? k1(t, h) : k0(t, h)) + float((d + t) % 5 - 2) / 4096.0f;
+                vs[packed] = value(t, h, d) / kv_scale + float((d + h) % 7 - 3) / 1024.0f;
+                k_half[i] = ggml_fp32_to_fp16(ks[i] * kv_scale);
+                v_half[i] = ggml_fp32_to_fp16(vs[packed] * kv_scale);
+            }
+        }
+    }
+    ggml_backend_tensor_set(q, qs.data(), 0, ggml_nbytes(q));
+    ggml_backend_tensor_set(k, ks.data(), 0, ggml_nbytes(k));
+    ggml_backend_tensor_set(v, vs.data(), 0, ggml_nbytes(v));
+    ggml_backend_tensor_set(k_reference, k_half.data(), 0, ggml_nbytes(k_reference));
+    ggml_backend_tensor_set(v_reference, v_half.data(), 0, ggml_nbytes(v_reference));
+    if (ggml_backend_graph_compute(backend, reference_graph) != GGML_STATUS_SUCCESS ||
+        ggml_backend_graph_compute(backend, fused_graph) != GGML_STATUS_SUCCESS) {
+        return false;
+    }
+    ggml_backend_tensor_get(reference, qs.data(), 0, ggml_nbytes(reference));
+    ggml_backend_tensor_get(output, ks.data(), 0, ggml_nbytes(output));
+    for (float & expected : qs) {
+        expected = std::fma(expected, 1.0f / kv_scale, 0.0f);
+    }
+    if (!fused_key || !fused_value || !fused_output || std::memcmp(qs.data(), ks.data(), ggml_nbytes(output)) != 0) {
+        std::fprintf(stderr, "Spark fused layout mismatch (K=%d V=%d output=%d)\n", fused_key, fused_value, fused_output);
+        return false;
+    }
+    return true;
+}
 } // namespace
 
 int main(int argc, char ** argv) {
@@ -167,7 +241,8 @@ int main(int argc, char ** argv) {
     if (!backend || !run(backend.get(), 256, true, false) || cudnn_activations || flash_activations ||
         !run(backend.get(), 256, false, optimized) || cudnn_activations != int(cudnn) || flash_activations != int(flash) ||
         !run(backend.get(), 5912, false, optimized) || cudnn_activations != 2 * int(cudnn) ||
-        !run(backend.get(), 15435, false, optimized) || cudnn_activations != 3 * int(cudnn)) {
+        !run(backend.get(), 15435, false, optimized) || cudnn_activations != 3 * int(cudnn) ||
+        (flash && !run_fused_layout(backend.get()))) {
         return 1;
     }
     return 0;

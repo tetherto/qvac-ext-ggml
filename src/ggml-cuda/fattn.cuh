@@ -2,6 +2,7 @@
 
 #ifdef GGML_CUDA_H3_FLASH_ATTN
 bool ggml_cuda_try_h3_flash_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+int ggml_cuda_try_h3_flash_attn_fusion(ggml_backend_cuda_context & ctx, const ggml_cgraph * graph, int i);
 #endif
 
 #ifdef GGML_CUDA_CUDNN_SDPA

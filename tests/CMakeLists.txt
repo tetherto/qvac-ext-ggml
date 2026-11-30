@@ -120,6 +120,7 @@ if (TARGET ggml-cuda AND (GGML_CUDA_CUDNN_SDPA OR "GGML_CUDA_H3_FLASH_ATTN" IN_L
     if ("GGML_CUDA_H3_FLASH_ATTN" IN_LIST ggml_cuda_definitions)
         add_test(NAME test-cuda-h3-attention-default
             COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_H3_CUDNN_SDPA --unset=GGML_CUDA_H3_FLASH_ATTN
+                --unset=GGML_CUDA_DISABLE_FUSION
                 $<TARGET_FILE:test-cuda-cudnn-sdpa> --flash)
         set_tests_properties(test-cuda-h3-attention-default PROPERTIES
             ENVIRONMENT "GGML_CUDA_DISABLE_GRAPHS=1" SKIP_RETURN_CODE 77)
