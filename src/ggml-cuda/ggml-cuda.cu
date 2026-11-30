@@ -2171,7 +2171,7 @@ static bool ggml_cuda_h3_bf16_projection_enabled(
         (k == 14336 && rows == 5376 && std::strcmp(projection, ".mlp.fc2.weight") == 0);
     const char * enable = std::getenv("GGML_CUDA_H3_BF16_PROJECTIONS");
     const char * precision = std::getenv("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
-    return qualified && (!enable || std::strcmp(enable, "1") == 0) &&
+    return qualified && enable && std::strcmp(enable, "1") == 0 &&
         (!precision || std::strcmp(precision, "auto") == 0);
 }
 #endif
@@ -5800,16 +5800,8 @@ static int ggml_backend_cuda_physical_device_count(void) {
     return ggml_cuda_info().physical_device_count;
 }
 
-static bool ggml_backend_cuda_is_dgx_spark(ggml_backend_dev_t dev) {
-    const auto * ctx = static_cast<const ggml_backend_cuda_device_context *>(dev->context);
-    return ggml_cuda_info().devices[ctx->device].cc == GGML_CUDA_CC_DGX_SPARK;
-}
-
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
-    if (strcmp(name, "ggml_backend_cuda_is_dgx_spark") == 0) {
-        return (void *) ggml_backend_cuda_is_dgx_spark;
-    }
     if (strcmp(name, "ggml_backend_cuda_physical_device_count") == 0) {
         return (void *) ggml_backend_cuda_physical_device_count;
     }

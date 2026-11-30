@@ -4,13 +4,12 @@ The optional SDPA path targets NVIDIA GB10 (SM 12.1), batch one, 56 heads and 12
 
 Configure with `GGML_CUDA=ON`, `GGML_CUDA_FA=ON`, `GGML_CUDA_CUDNN_SDPA=ON` and `GGML_CUDA_GRAPHS=OFF`. Supply cuDNN 9 via `CUDNN_ROOT` and the cuDNN frontend headers via `CUDNN_FRONTEND_ROOT`. The tested SDK versions are cuDNN 9.19 and cudnn-frontend 1.19. Set `GGML_CUDA_H3_CUDNN_SDPA=1` to select cuDNN for eligible attention on GB10. The default build uses `GGML_CUDA_CUDNN_SDPA=OFF`.
 
-ARM64 builds targeting SM 12.1 use the pinned FlashAttention forward kernel by default for eligible requests. Set `GGML_CUDA_H3_FLASH_ATTN=0` to use standard GGML CUDA attention or configure with `GGML_CUDA_H3_FLASH_ATTN=OFF` to omit the pinned headers. Set `GGML_CUDA_GRAPHS=OFF` for the validated configuration. Capture, other streams, unsupported inputs, and insufficient scratch memory fall back to standard GGML attention.
+ARM64 builds targeting SM 12.1 include the pinned FlashAttention forward kernel. Set `GGML_CUDA_H3_FLASH_ATTN=1` to select it for eligible requests or configure with `GGML_CUDA_H3_FLASH_ATTN=OFF` to omit the pinned headers. The runtime default is standard GGML CUDA attention. Set `GGML_CUDA_GRAPHS=OFF` for the validated configuration. Capture, other streams, unsupported inputs, and insufficient scratch memory fall back to standard GGML attention. When both optimized attention paths are requested, eligible operations try cuDNN first.
 
-Spark CUDA builds select BF16 cuBLAS with FP32 accumulation for the
+Set `GGML_CUDA_H3_BF16_PROJECTIONS=1` to select BF16 cuBLAS with FP32 accumulation for the
 validated MiniMax-H3 Q4_K QKV, attention output, and two MLP projections with
 at least 1024 tokens. The weights remain Q4_K in storage. The projection path
-works with either attention backend. Set `GGML_CUDA_H3_BF16_PROJECTIONS=0` to
-use the regular Q4_K projection path.
+works with either attention backend. The runtime default uses the regular Q4_K projection path.
 
 The CUDA backend keeps one plan per context on its primary stream. Capture, other streams, unsupported shapes and cuDNN plan failures use native attention. The plan's private scratch holds packed Q, packed output and the cuDNN workspace. Its limit is 512 MiB per context, including the workspace. For a sequence of S tokens, the two F16 buffers occupy `4 × 56 × 128 × S` bytes. The previous plan releases its scratch before a replacement allocation. The cap covers the explicit allocation. CUDA and cuDNN manage their own context and plan metadata. A failed scratch allocation or unsupported execution uses native attention. A CUDA device fault propagates through the backend.
 

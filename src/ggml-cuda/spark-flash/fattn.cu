@@ -130,7 +130,7 @@ bool flash_attn_enabled(const ggml_backend_cuda_context & ctx) {
         return false;
     }
     const char * enable = std::getenv("GGML_CUDA_H3_FLASH_ATTN");
-    return !enable || std::strcmp(enable, "0") != 0;
+    return enable && std::strcmp(enable, "1") == 0;
 }
 
 bool cudnn_opted_in() {
