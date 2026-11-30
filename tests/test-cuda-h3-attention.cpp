@@ -18,11 +18,21 @@ int flash_activations = 0;
 bool fused_key = false;
 bool fused_value = false;
 bool fused_output = false;
+bool long_tile_checked = false;
+bool long_tile_fits = false;
+bool wide_tile_selected = false;
 
 void log_message(ggml_log_level, const char * message, void *) {
     if (std::strstr(message, "Spark FlashAttention active:")) {
         ++flash_activations;
     }
+    if (const char * tile = std::strstr(message, "H3 Spark FlashAttention long tile shared memory:")) {
+        size_t available = 0, required = 0;
+        long_tile_checked = std::sscanf(tile,
+            "H3 Spark FlashAttention long tile shared memory: available=%zu required=%zu", &available, &required) == 2;
+        long_tile_fits = available >= required;
+    }
+    wide_tile_selected |= std::strstr(message, "H3 Spark FlashAttention using 256x64") != nullptr;
     fused_key |= std::strstr(message, "H3 Spark fused K scale and cast preparation") != nullptr;
     fused_value |= std::strstr(message, "H3 Spark fused V scale, permutation, and cast preparation") != nullptr;
     fused_output |= std::strstr(message, "H3 Spark fused FlashAttention output conversion and scale") != nullptr;
@@ -234,8 +244,9 @@ int main(int argc, char ** argv) {
     const bool flash = argc > 1 && std::strcmp(argv[1], "--flash") == 0;
     if (!backend || !run(backend.get(), 256, true, false) || flash_activations ||
         !run(backend.get(), 256, false, flash) || flash_activations != int(flash) ||
-        !run(backend.get(), 5912, false, flash) ||
+        !run(backend.get(), 5912, false, flash) || long_tile_checked ||
         !run(backend.get(), 15435, false, flash) ||
+        (flash && (!long_tile_checked || long_tile_fits != wide_tile_selected)) ||
         (flash && !run_fused_layout(backend.get()))) {
         return 1;
     }

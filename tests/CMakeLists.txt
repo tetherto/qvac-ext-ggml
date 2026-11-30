@@ -126,6 +126,41 @@ if (TARGET ggml-cuda AND "GGML_CUDA_H3_FLASH_ATTN" IN_LIST ggml_cuda_definitions
         ENVIRONMENT "GGML_CUDA_DISABLE_GRAPHS=1" SKIP_RETURN_CODE 77)
 endif()
 
+if (TARGET ggml-cuda AND NOT GGML_CUDA_FORCE_MMQ)
+    add_executable(test-cuda-h3-projection test-cuda-h3-projection.cpp)
+    target_link_libraries(test-cuda-h3-projection PRIVATE ggml)
+    if (GGML_BACKEND_DL)
+        add_dependencies(test-cuda-h3-projection ggml-cuda)
+    else()
+        target_link_libraries(test-cuda-h3-projection PRIVATE ggml-cuda)
+    endif()
+
+    foreach(projection RANGE 0 3)
+        add_test(NAME test-cuda-h3-projection-${projection}
+            COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_CUBLAS_COMPUTE_TYPE
+                GGML_CUDA_H3_BF16_PROJECTIONS=1 $<TARGET_FILE:test-cuda-h3-projection> ${projection} bf16)
+        set_tests_properties(test-cuda-h3-projection-${projection} PROPERTIES SKIP_RETURN_CODE 77)
+    endforeach()
+    add_test(NAME test-cuda-h3-projection-unset
+        COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_CUBLAS_COMPUTE_TYPE --unset=GGML_CUDA_H3_BF16_PROJECTIONS
+            $<TARGET_FILE:test-cuda-h3-projection> 3 off)
+    add_test(NAME test-cuda-h3-projection-f32-op
+        COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_CUBLAS_COMPUTE_TYPE
+            GGML_CUDA_H3_BF16_PROJECTIONS=1 $<TARGET_FILE:test-cuda-h3-projection> 3 f32-op)
+    set_tests_properties(test-cuda-h3-projection-unset test-cuda-h3-projection-f32-op PROPERTIES SKIP_RETURN_CODE 77)
+    foreach(precision IN ITEMS AUTO Auto FP32 FP16 BF16)
+        if (precision STREQUAL "AUTO" OR precision STREQUAL "Auto")
+            set(expected bf16)
+        else()
+            set(expected off)
+        endif()
+        add_test(NAME test-cuda-h3-projection-override-${precision}
+            COMMAND ${CMAKE_COMMAND} -E env GGML_CUDA_H3_BF16_PROJECTIONS=1 GGML_CUDA_CUBLAS_COMPUTE_TYPE=${precision}
+                $<TARGET_FILE:test-cuda-h3-projection> 3 ${expected})
+        set_tests_properties(test-cuda-h3-projection-override-${precision} PROPERTIES SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
 if (TARGET ggml-vulkan)
     add_executable(test-mul-mat-convrot-vulkan test-mul-mat-convrot-gpu.cpp)
     target_compile_definitions(test-mul-mat-convrot-vulkan PRIVATE GGML_TEST_CONVROT_VULKAN)

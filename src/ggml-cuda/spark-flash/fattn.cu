@@ -217,9 +217,15 @@ bool try_flash_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_ten
         ggml_get_to_fp32_cuda(GGML_TYPE_F16)(output, static_cast<float *>(dst->data), count, stream);
     }
     CUDA_CHECK(cudaGetLastError());
-    if (large_tile) {
+    if (tokens >= large_tile_min_tokens) {
         static std::once_flag tile_reported;
-        std::call_once(tile_reported, [] { GGML_LOG_INFO("H3 Spark FlashAttention using 256x64, eight warps\n"); });
+        std::call_once(tile_reported, [large_tile, shared_memory_limit] {
+            GGML_LOG_DEBUG("H3 Spark FlashAttention long tile shared memory: available=%zu required=%zu\n",
+                size_t(shared_memory_limit), size_t(large_kernel_traits::kSmemSize));
+            if (large_tile) {
+                GGML_LOG_INFO("H3 Spark FlashAttention using 256x64, eight warps\n");
+            }
+        });
     }
 
     static std::once_flag reported;
