@@ -124,6 +124,12 @@ if (TARGET ggml-cuda AND "GGML_CUDA_H3_FLASH_ATTN" IN_LIST ggml_cuda_definitions
             $<TARGET_FILE:test-cuda-h3-attention> --flash)
     set_tests_properties(test-cuda-h3-attention-flash PROPERTIES
         ENVIRONMENT "GGML_CUDA_DISABLE_GRAPHS=1" SKIP_RETURN_CODE 77)
+    if (GGML_CUDA_GRAPHS)
+        add_test(NAME test-cuda-h3-attention-graphs
+            COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_DISABLE_GRAPHS --unset=GGML_CUDA_DISABLE_FUSION
+                GGML_CUDA_H3_FLASH_ATTN=1 $<TARGET_FILE:test-cuda-h3-attention> --graphs)
+        set_tests_properties(test-cuda-h3-attention-graphs PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 if (TARGET ggml-cuda AND NOT GGML_CUDA_FORCE_MMQ AND NOT GGML_CUDA_FORCE_CUBLAS)
@@ -159,6 +165,25 @@ if (TARGET ggml-cuda AND NOT GGML_CUDA_FORCE_MMQ AND NOT GGML_CUDA_FORCE_CUBLAS)
                 $<TARGET_FILE:test-cuda-h3-projection> 3 ${expected})
         set_tests_properties(test-cuda-h3-projection-override-${precision} PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()
+    add_test(NAME test-cuda-h3-projection-padded
+        COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_CUBLAS_COMPUTE_TYPE
+            GGML_CUDA_H3_BF16_PROJECTIONS=1 GGML_CUDA_DISABLE_GRAPHS=1 $<TARGET_FILE:test-cuda-h3-projection> 3 padded)
+    set_tests_properties(test-cuda-h3-projection-padded PROPERTIES SKIP_RETURN_CODE 77)
+
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT GGML_CUDA_NO_VMM)
+        find_package(CUDAToolkit REQUIRED)
+        add_library(test-cuda-h3-projection-oom SHARED test-cuda-h3-projection-oom.cpp)
+        target_include_directories(test-cuda-h3-projection-oom PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+        target_link_libraries(test-cuda-h3-projection-oom PRIVATE ${CMAKE_DL_LIBS})
+        add_dependencies(test-cuda-h3-projection test-cuda-h3-projection-oom)
+        foreach(reservation RANGE 1 2)
+            add_test(NAME test-cuda-h3-projection-oom-${reservation}
+                COMMAND ${CMAKE_COMMAND} -E env --unset=GGML_CUDA_CUBLAS_COMPUTE_TYPE --unset=GGML_CUDA_TEST_VMM_RESERVE_FAIL
+                    GGML_CUDA_H3_BF16_PROJECTIONS=1 GGML_CUDA_DISABLE_GRAPHS=1 GGML_TEST_H3_SCRATCH_RESERVATION=${reservation}
+                    LD_PRELOAD=$<TARGET_FILE:test-cuda-h3-projection-oom> $<TARGET_FILE:test-cuda-h3-projection> 3 fallback)
+            set_tests_properties(test-cuda-h3-projection-oom-${reservation} PROPERTIES SKIP_RETURN_CODE 77)
+        endforeach()
+    endif()
 endif()
 
 if (TARGET ggml-vulkan)

@@ -41,12 +41,15 @@ bool run(ggml_backend_t backend, const projection & proj, const char * mode) {
     constexpr int patterns = 7;
     const bool expect_bf16 = std::strcmp(mode, "bf16") == 0;
     const bool expect_fallback = std::strcmp(mode, "fallback") == 0;
+    const bool padded = std::strcmp(mode, "padded") == 0;
     std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
         ggml_init({8 * ggml_tensor_overhead() + ggml_graph_overhead_custom(8, false), nullptr, true}), ggml_free);
     if (!ctx) {
         return false;
     }
-    auto * weights = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_Q4_K, proj.width, proj.rows);
+    const int padded_width = proj.width + (padded ? ggml_blck_size(GGML_TYPE_Q4_K) : 0);
+    auto * backing = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_Q4_K, padded_width, proj.rows);
+    auto * weights = padded ? ggml_view_2d(ctx.get(), backing, proj.width, proj.rows, backing->nb[1], 0) : backing;
     auto * input = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, proj.width, tokens);
     ggml_set_name(weights, proj.name);
     auto * output = ggml_mul_mat(ctx.get(), weights, input);
@@ -61,23 +64,24 @@ bool run(ggml_backend_t backend, const projection & proj, const char * mode) {
         return false;
     }
     const size_t row_size = ggml_row_size(GGML_TYPE_Q4_K, proj.width);
-    std::vector<uint8_t> quantized(row_size * proj.rows);
+    const size_t stride = backing->nb[1];
+    std::vector<uint8_t> quantized(stride * proj.rows, 0x5a);
     std::vector<float> dequantized(size_t(patterns) * proj.width);
     std::vector<float> row(proj.width);
     for (int pattern = 0; pattern < patterns; ++pattern) {
         for (int k = 0; k < proj.width; ++k) {
             row[k] = float((k * 71 + (k / 256) * 3 + pattern * 133) % 997 - 498) / 4096.f;
         }
-        auto * encoded = quantized.data() + pattern * row_size;
+        auto * encoded = quantized.data() + pattern * stride;
         if (ggml_quantize_chunk(GGML_TYPE_Q4_K, row.data(), encoded, 0, 1, proj.width, nullptr) != row_size) {
             return false;
         }
         ggml_get_type_traits(GGML_TYPE_Q4_K)->to_float(encoded, dequantized.data() + pattern * proj.width, proj.width);
     }
     for (int index = patterns; index < proj.rows; ++index) {
-        std::memcpy(quantized.data() + index * row_size, quantized.data() + (index % patterns) * row_size, row_size);
+        std::memcpy(quantized.data() + index * stride, quantized.data() + (index % patterns) * stride, row_size);
     }
-    ggml_backend_tensor_set(weights, quantized.data(), 0, quantized.size());
+    ggml_backend_tensor_set(backing, quantized.data(), 0, quantized.size());
 
     std::vector<float> activations(size_t(tokens) * proj.width);
     for (int token = 0; token < tokens; ++token) {
@@ -91,6 +95,21 @@ bool run(ggml_backend_t backend, const projection & proj, const char * mode) {
         std::fprintf(stderr, "%s: incorrect dispatch for %s (BF16=%d fallback=%d)\n",
                      proj.name, mode, dispatched, scratch_fallback);
         return false;
+    }
+
+    if (padded || expect_fallback) {
+        std::vector<float> actual(ggml_nelements(output));
+        std::vector<float> reference(actual.size());
+        ggml_backend_tensor_get(output, actual.data(), 0, ggml_nbytes(output));
+        ggml_set_name(weights, "native-mmq-reference");
+        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
+            return false;
+        }
+        ggml_backend_tensor_get(output, reference.data(), 0, ggml_nbytes(output));
+        if (std::memcmp(actual.data(), reference.data(), ggml_nbytes(output)) != 0) {
+            std::fprintf(stderr, "%s output differs from native MMQ\n", mode);
+            return false;
+        }
     }
 
     double max_error = 0;

@@ -93,11 +93,7 @@ bool ensure_workspace(ggml_backend_cuda_context & ctx, size_t bytes) {
     if (ctx.h3_flash_workspace_size >= bytes) {
         return true;
     }
-    if (ctx.h3_flash_workspace) {
-        CUDA_CHECK(cudaFree(ctx.h3_flash_workspace));
-        ctx.h3_flash_workspace = nullptr;
-        ctx.h3_flash_workspace_size = 0;
-    }
+    ggml_cuda_release_h3_flash_workspace(ctx);
     const auto status = cudaMalloc(&ctx.h3_flash_workspace, bytes);
     if (status == cudaErrorMemoryAllocation) {
         const auto pending = cudaGetLastError();
@@ -137,10 +133,7 @@ bool valid_token_count(int64_t tokens) {
     return tokens >= 256 && uint64_t(tokens) <= max_scratch_bytes / scratch_bytes_per_token;
 }
 
-bool try_flash_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * scaled) {
-    if (!flash_attn_enabled(ctx)) {
-        return false;
-    }
+bool supports_flash_attn(int device, const ggml_tensor * dst) {
     const auto * q = dst->src[0];
     const auto * k = dst->src[1];
     const auto * v = dst->src[2];
@@ -154,7 +147,12 @@ bool try_flash_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_ten
     float op_params[3];
     std::memcpy(op_params, dst->op_params, sizeof(op_params));
     const float scale_log2 = op_params[0] * 1.4426950408889634f;
-    if (!(op_params[0] > 0.0f) || !std::isnormal(scale_log2) || op_params[1] != 0.0f || op_params[2] != 0.0f) {
+    return op_params[0] > 0.0f && std::isnormal(scale_log2) && op_params[1] == 0.0f && op_params[2] == 0.0f &&
+           kernel_traits::kSmemSize <= ggml_cuda_info().devices[device].smpbo;
+}
+
+bool try_flash_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * scaled) {
+    if (!flash_attn_enabled(ctx) || !supports_flash_attn(ctx.device, dst)) {
         return false;
     }
     auto stream = ctx.stream();
@@ -163,10 +161,13 @@ bool try_flash_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_ten
     if (capture != cudaStreamCaptureStatusNone) {
         return false;
     }
+    const auto * q = dst->src[0];
+    const auto * k = dst->src[1];
+    const auto * v = dst->src[2];
+    const int64_t tokens = q->ne[1];
+    float scale;
+    std::memcpy(&scale, dst->op_params, sizeof(scale));
     const auto shared_memory_limit = ggml_cuda_info().devices[ctx.device].smpbo;
-    if (kernel_traits::kSmemSize > shared_memory_limit) {
-        return false;
-    }
     const bool large_tile = tokens >= large_tile_min_tokens && large_kernel_traits::kSmemSize <= shared_memory_limit;
     if (!ensure_workspace(ctx, tokens * scratch_bytes_per_token)) {
         return false;
@@ -197,8 +198,8 @@ bool try_flash_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_ten
     params.h_h_k_ratio = 1;
     params.d = params.d_rounded = channels;
     params.seqlen_q = params.seqlen_k = tokens;
-    params.scale_softmax = params.scale_softmax_rp_dropout = op_params[0];
-    params.scale_softmax_log2 = scale_log2;
+    params.scale_softmax = params.scale_softmax_rp_dropout = scale;
+    params.scale_softmax_log2 = scale * 1.4426950408889634f;
     params.p_dropout = params.rp_dropout = 1.0f;
     params.window_size_left = params.window_size_right = -1;
     params.is_seqlens_k_cumulative = true;
@@ -248,6 +249,32 @@ bool tensors_disjoint(const ggml_tensor * a, const ggml_tensor * b) {
     return first + ggml_nbytes(a) <= second || second + ggml_nbytes(b) <= first;
 }
 } // namespace ggml_spark_flash_impl
+
+bool ggml_cuda_graph_uses_h3_flash_attn(const ggml_backend_cuda_context & ctx, const ggml_cgraph * graph) {
+    using namespace ggml_spark_flash_impl;
+    if (!flash_attn_enabled(ctx)) {
+        return false;
+    }
+    for (int i = 0; i < graph->n_nodes; ++i) {
+        const auto * node = graph->nodes[i];
+        if (node->op == GGML_OP_FLASH_ATTN_EXT && (node->flags & GGML_TENSOR_FLAG_COMPUTE) &&
+            supports_flash_attn(ctx.device, node)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ggml_cuda_release_h3_flash_workspace(ggml_backend_cuda_context & ctx) {
+    if (ctx.h3_flash_workspace == nullptr) {
+        return;
+    }
+    ggml_cuda_set_device(ctx.device);
+    CUDA_CHECK(cudaFree(ctx.h3_flash_workspace));
+    GGML_LOG_DEBUG("H3 Spark FlashAttention released %zu bytes of scratch\n", ctx.h3_flash_workspace_size);
+    ctx.h3_flash_workspace = nullptr;
+    ctx.h3_flash_workspace_size = 0;
+}
 
 bool ggml_cuda_try_h3_flash_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     return ggml_spark_flash_impl::try_flash_attn(ctx, dst, nullptr);

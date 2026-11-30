@@ -1033,10 +1033,7 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
     ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
 
 #ifdef GGML_CUDA_H3_FLASH_ATTN
-    if (h3_flash_workspace) {
-        ggml_cuda_set_device(device);
-        CUDA_CHECK(cudaFree(h3_flash_workspace));
-    }
+    ggml_cuda_release_h3_flash_workspace(*this);
 #endif
     if (copy_event != nullptr) {
         CUDA_CHECK(cudaEventDestroy(copy_event));
@@ -2230,7 +2227,9 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
 #ifndef GGML_CUDA_FORCE_MMQ
 static bool ggml_cuda_h3_bf16_projection_enabled(
         const ggml_backend_cuda_context & ctx, const ggml_tensor * weights, const ggml_tensor * input) {
-    if (weights->type != GGML_TYPE_Q4_K || input->ne[1] < 1024 || input->ne[2] != 1 || input->ne[3] != 1 ||
+    constexpr int64_t min_tokens = 1024;
+    if (weights->type != GGML_TYPE_Q4_K || !ggml_is_contiguously_allocated(weights) ||
+        input->ne[1] < min_tokens || input->ne[2] != 1 || input->ne[3] != 1 ||
         weights->ne[2] != 1 || weights->ne[3] != 1 || ctx.curr_stream_no != 0 ||
         ggml_cuda_info().devices[ctx.device].cc != GGML_CUDA_CC_DGX_SPARK) {
         return false;
@@ -2246,13 +2245,20 @@ static bool ggml_cuda_h3_bf16_projection_enabled(
         return false;
     }
     const char * projection = layer + digits;
-    const int64_t k = weights->ne[0];
-    const int64_t rows = weights->ne[1];
-    const bool qualified =
-        (k == 5376 && rows == 21504 && std::strcmp(projection, ".attn.qkv_proj.weight") == 0) ||
-        (k == 7168 && rows ==  5376 && std::strcmp(projection, ".attn.out_proj.weight") == 0) ||
-        (k == 5376 && rows == 28672 && std::strcmp(projection, ".mlp.fc1.weight") == 0) ||
-        (k == 14336 && rows == 5376 && std::strcmp(projection, ".mlp.fc2.weight") == 0);
+    static constexpr struct {
+        const char * suffix;
+        int64_t width;
+        int64_t rows;
+    } projections[] = {
+        { ".attn.qkv_proj.weight", 5376, 21504 },
+        { ".attn.out_proj.weight", 7168, 5376 },
+        { ".mlp.fc1.weight", 5376, 28672 },
+        { ".mlp.fc2.weight", 14336, 5376 },
+    };
+    const bool qualified = std::any_of(std::begin(projections), std::end(projections), [&](const auto & candidate) {
+        return weights->ne[0] == candidate.width && weights->ne[1] == candidate.rows &&
+               std::strcmp(projection, candidate.suffix) == 0;
+    });
     const char * enable = std::getenv("GGML_CUDA_H3_BF16_PROJECTIONS");
     return qualified && enable && std::strcmp(enable, "1") == 0 &&
         get_cublas_compute_override(std::getenv("GGML_CUDA_CUBLAS_COMPUTE_TYPE")) == cublas_compute_override::automatic;
@@ -2955,6 +2961,10 @@ static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
 
     CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+#ifdef GGML_CUDA_H3_FLASH_ATTN
+    // The scheduler synchronizes this backend before growing its graph buffers.
+    ggml_cuda_release_h3_flash_workspace(*cuda_ctx);
+#endif
 
     GGML_UNUSED(backend);
 }
@@ -4632,7 +4642,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 }
 
 #ifdef USE_CUDA_GRAPH
-static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, const void * graph_key) {
+static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, const void * graph_key,
+                                        const ggml_cgraph * cgraph) {
     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
 
     if (graph->graph == nullptr) {
@@ -4644,7 +4655,13 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
         }
     }
 
+#ifdef GGML_CUDA_H3_FLASH_ATTN
+    // Spark attention cannot run inside stream capture. Keep its warmup and replays on the same path.
+    return graph->is_enabled() && !ggml_cuda_graph_uses_h3_flash_attn(*cuda_ctx, cgraph);
+#else
+    GGML_UNUSED(cgraph);
     return graph->is_enabled();
+#endif
 }
 #endif // USE_CUDA_GRAPH
 
@@ -4660,10 +4677,8 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 #ifdef USE_CUDA_GRAPH
     graph_key = ggml_cuda_graph_get_key(cgraph);
 
-    ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
-
-    ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
-    if (graph->is_enabled()) {
+    if (ggml_cuda_graph_set_enabled(cuda_ctx, graph_key, cgraph)) {
+        ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
         const bool graph_compatible = ggml_cuda_graph_check_compability(cgraph);
         if (graph_compatible) {
             const bool properties_changed = ggml_cuda_graph_update_required(cuda_ctx, cgraph);
@@ -4737,7 +4752,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
 
 #ifdef USE_CUDA_GRAPH
     const void * graph_key = ggml_cuda_graph_get_key(cgraph);
-    const bool use_cuda_graph = ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
+    const bool use_cuda_graph = ggml_cuda_graph_set_enabled(cuda_ctx, graph_key, cgraph);
 #else
     const bool use_cuda_graph = false;
     GGML_UNUSED(cuda_ctx);

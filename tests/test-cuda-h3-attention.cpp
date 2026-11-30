@@ -21,6 +21,8 @@ bool fused_output = false;
 bool long_tile_checked = false;
 bool long_tile_fits = false;
 bool wide_tile_selected = false;
+int graph_captures = 0;
+int scratch_releases = 0;
 
 void log_message(ggml_log_level, const char * message, void *) {
     if (std::strstr(message, "Spark FlashAttention active:")) {
@@ -33,6 +35,8 @@ void log_message(ggml_log_level, const char * message, void *) {
         long_tile_fits = available >= required;
     }
     wide_tile_selected |= std::strstr(message, "H3 Spark FlashAttention using 256x64") != nullptr;
+    graph_captures += std::strstr(message, "CUDA graph warmup complete") != nullptr;
+    scratch_releases += std::strstr(message, "H3 Spark FlashAttention released ") != nullptr;
     fused_key |= std::strstr(message, "H3 Spark fused K scale and cast preparation") != nullptr;
     fused_value |= std::strstr(message, "H3 Spark fused V scale, permutation, and cast preparation") != nullptr;
     fused_output |= std::strstr(message, "H3 Spark fused FlashAttention output conversion and scale") != nullptr;
@@ -51,7 +55,7 @@ float k0(int t, int h) { return float((t + h * 2) % 17 - 8) / 8.0f; }
 float k1(int t, int h) { return float((t * 5 + h) % 19 - 9) / 8.0f; }
 float value(int t, int h, int d) { return float((t * 3 + h * 5 + d) % 23 - 11 + 2 * ((t + h * 2) % 17 - 8)) / 128.0f; }
 
-bool run(ggml_backend_t backend, int tokens, bool masked, bool optimized) {
+bool run(ggml_backend_t backend, int tokens, bool masked, bool optimized, bool repeat_input = false) {
     std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
         ggml_init({ggml_tensor_overhead() * 32 + ggml_graph_overhead_custom(32, false), nullptr, true}), ggml_free);
     if (!ctx) {
@@ -98,7 +102,10 @@ bool run(ggml_backend_t backend, int tokens, bool masked, bool optimized) {
         }
         ggml_backend_tensor_set(mask, m.data(), 0, ggml_nbytes(mask));
     }
-    for (int phase : {0, 3, 7}) {
+    constexpr int phases[] = {0, 3, 7, 0};
+    std::vector<float> initial_output;
+    for (int pass = 0; pass < (repeat_input ? 4 : 3); ++pass) {
+        const int phase = phases[pass];
         for (int h = 0; h < heads; ++h) {
             for (int t = 0; t < tokens; ++t) {
                 const size_t query = size_t(dim) * (t + h * tokens);
@@ -114,6 +121,13 @@ bool run(ggml_backend_t backend, int tokens, bool masked, bool optimized) {
             return false;
         }
         ggml_backend_tensor_get(dst, output.data(), 0, ggml_nbytes(dst));
+        if (repeat_input && pass == 0) {
+            initial_output = output;
+        }
+        if (repeat_input && pass == 3 && std::memcmp(initial_output.data(), output.data(), ggml_nbytes(dst)) != 0) {
+            std::fprintf(stderr, "Spark attention output changed on identical input\n");
+            return false;
+        }
         for (float x : output) {
             if (!std::isfinite(x)) {
                 return false;
@@ -241,6 +255,14 @@ int main(int argc, char ** argv) {
         return 77;
     }
     std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(ggml_backend_dev_init(dev, nullptr), ggml_backend_free);
+    if (argc > 1 && std::strcmp(argv[1], "--graphs") == 0) {
+        if (!backend || !run(backend.get(), 256, true, false) || graph_captures == 0 || flash_activations) {
+            return 1;
+        }
+        const int native_captures = graph_captures;
+        return run(backend.get(), 384, false, true, true) && flash_activations == 1 &&
+               graph_captures == native_captures && scratch_releases == 4 ? 0 : 1;
+    }
     const bool flash = argc > 1 && std::strcmp(argv[1], "--flash") == 0;
     if (!backend || !run(backend.get(), 256, true, false) || flash_activations ||
         !run(backend.get(), 256, false, flash) || flash_activations != int(flash) ||
