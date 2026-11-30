@@ -137,6 +137,11 @@ if (CUDAToolkit_FOUND)
                              ${GGML_SOURCES_CUDA}
                             )
 
+    if (GGML_CUDA_FA AND GGML_CUDA_H3_FLASH_ATTN AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$"
+            AND CMAKE_CUDA_ARCHITECTURES MATCHES "(^|;)121[af]?(-real|-virtual)?(;|$)")
+        include(spark-flash/sources.cmake)
+    endif()
+
     if (GGML_CUDA_CUDNN_SDPA)
         if (NOT GGML_CUDA_FA)
             message(FATAL_ERROR "GGML_CUDA_CUDNN_SDPA requires GGML_CUDA_FA")

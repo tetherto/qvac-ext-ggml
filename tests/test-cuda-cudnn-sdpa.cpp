@@ -14,11 +14,15 @@ namespace {
 constexpr int heads = 56, dim = 128;
 constexpr float kv_scale = 1.0f / 128.0f;
 const float scale = (1.0f / std::sqrt(float(dim))) / kv_scale;
-int activated = 0;
+int cudnn_activations = 0;
+int flash_activations = 0;
 
 void log_message(ggml_log_level, const char * message, void *) {
     if (std::strstr(message, "cuDNN SDPA active:")) {
-        ++activated;
+        ++cudnn_activations;
+    }
+    if (std::strstr(message, "Spark FlashAttention active:")) {
+        ++flash_activations;
     }
     std::fputs(message, stderr);
 }
@@ -35,7 +39,7 @@ float k0(int t, int h) { return float((t + h * 2) % 17 - 8) / 8.0f; }
 float k1(int t, int h) { return float((t * 5 + h) % 19 - 9) / 8.0f; }
 float value(int t, int h, int d) { return float((t * 3 + h * 5 + d) % 23 - 11 + 2 * ((t + h * 2) % 17 - 8)) / 128.0f; }
 
-bool run(ggml_backend_t backend, int tokens, bool masked, bool cudnn_enabled) {
+bool run(ggml_backend_t backend, int tokens, bool masked, bool optimized) {
     std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
         ggml_init({ggml_tensor_overhead() * 32 + ggml_graph_overhead_custom(32, false), nullptr, true}), ggml_free);
     if (!ctx) {
@@ -130,7 +134,7 @@ bool run(ggml_backend_t backend, int tokens, bool masked, bool cudnn_enabled) {
         // On this fixture, pristine Spark attention reached 1.0834e-3 / 4.8522e-3 at long
         // sequences. Preserve its measured range. Check the opted-in kernel and short
         // native cases against the tighter post-scale FP64 reference throughout.
-        const bool long_native = !cudnn_enabled && tokens > 256;
+        const bool long_native = !optimized && tokens > 256;
         const double abs_limit = long_native ? 1.2e-3 : 1e-4;
         const double rel_limit = long_native ? 5.5e-3 : 1e-3;
         if (!(max_abs <= abs_limit && rel_l2 <= rel_limit)) {
@@ -157,11 +161,13 @@ int main(int argc, char ** argv) {
         return 77;
     }
     std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(ggml_backend_dev_init(dev, nullptr), ggml_backend_free);
-    bool enabled = argc > 1 && std::strcmp(argv[1], "--enabled") == 0;
-    if (!backend || !run(backend.get(), 256, true, enabled) || activated != 0 ||
-        !run(backend.get(), 256, false, enabled) || activated != int(enabled) ||
-        !run(backend.get(), 5912, false, enabled) || activated != 2 * int(enabled) ||
-        !run(backend.get(), 15435, false, enabled) || activated != 3 * int(enabled)) {
+    const bool cudnn = argc > 1 && std::strcmp(argv[1], "--cudnn") == 0;
+    const bool flash = argc > 1 && std::strcmp(argv[1], "--flash") == 0;
+    const bool optimized = cudnn || flash;
+    if (!backend || !run(backend.get(), 256, true, false) || cudnn_activations || flash_activations ||
+        !run(backend.get(), 256, false, optimized) || cudnn_activations != int(cudnn) || flash_activations != int(flash) ||
+        !run(backend.get(), 5912, false, optimized) || cudnn_activations != 2 * int(cudnn) ||
+        !run(backend.get(), 15435, false, optimized) || cudnn_activations != 3 * int(cudnn)) {
         return 1;
     }
     return 0;

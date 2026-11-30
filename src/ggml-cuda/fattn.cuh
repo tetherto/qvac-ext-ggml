@@ -1,5 +1,9 @@
 #include "common.cuh"
 
+#ifdef GGML_CUDA_H3_FLASH_ATTN
+bool ggml_cuda_try_h3_flash_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+#endif
+
 #ifdef GGML_CUDA_CUDNN_SDPA
 bool ggml_cuda_try_cudnn_sdpa(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 #endif

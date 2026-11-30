@@ -975,6 +975,12 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
     std::unique_lock<std::mutex> lock(ggml_cuda_lock);
     ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
 
+#ifdef GGML_CUDA_H3_FLASH_ATTN
+    if (h3_flash_workspace) {
+        ggml_cuda_set_device(device);
+        CUDA_CHECK(cudaFree(h3_flash_workspace));
+    }
+#endif
 #ifdef GGML_CUDA_CUDNN_SDPA
     if (cudnn_sdpa) {
         ggml_cuda_set_device(device);

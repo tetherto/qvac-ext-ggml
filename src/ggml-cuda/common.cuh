@@ -1443,6 +1443,10 @@ struct ggml_backend_cuda_context {
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
 
     int curr_stream_no = 0;
+#ifdef GGML_CUDA_H3_FLASH_ATTN
+    void * h3_flash_workspace = nullptr;
+    size_t h3_flash_workspace_size = 0;
+#endif
 #ifdef GGML_CUDA_CUDNN_SDPA
     std::unique_ptr<ggml_cuda_cudnn_sdpa_plan, ggml_cuda_cudnn_sdpa_deleter> cudnn_sdpa;
 #endif

@@ -585,6 +585,11 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
         return;
     }
 #endif
+#ifdef GGML_CUDA_H3_FLASH_ATTN
+    if (ggml_cuda_try_h3_flash_attn(ctx, dst)) {
+        return;
+    }
+#endif
     switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
         case BEST_FATTN_KERNEL_NONE:
             GGML_ABORT("fatal error");
