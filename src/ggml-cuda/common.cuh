@@ -1184,6 +1184,7 @@ struct ggml_cuda_pool {
 
     virtual void * alloc(size_t size, size_t * actual_size) = 0;
     virtual void free(void * ptr, size_t size) = 0;
+    virtual void * try_alloc(size_t size, size_t * actual_size) = 0;
 };
 
 template<typename T>
@@ -1218,6 +1219,13 @@ struct ggml_cuda_pool_alloc {
     T * alloc(ggml_cuda_pool & pool, size_t size) {
         this->pool = &pool;
         return alloc(size);
+    }
+
+    T * try_alloc(size_t size) {
+        GGML_ASSERT(pool != nullptr);
+        GGML_ASSERT(ptr == nullptr);
+        ptr = (T *) pool->try_alloc(size * sizeof(T), &actual_size);
+        return ptr;
     }
 
     T * get() {
@@ -1436,6 +1444,10 @@ struct ggml_backend_cuda_context {
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
 
     int curr_stream_no = 0;
+#ifdef GGML_CUDA_H3_FLASH_ATTN
+    void * h3_flash_workspace = nullptr;
+    size_t h3_flash_workspace_size = 0;
+#endif
 
 #ifdef USE_CUDA_GRAPH
     // Map from first_node_ptr to cuda_graph - allows multiple graphs per context
