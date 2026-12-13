@@ -1177,9 +1177,10 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "ROPE_FLUX",
     "MUL_MAT_CONVROT",
     "CONVROT",
+    "BLOCK_SPARSE_ATTN",
 };
 
-static_assert(GGML_OP_COUNT == 116, "GGML_OP_COUNT != 116");
+static_assert(GGML_OP_COUNT == 117, "GGML_OP_COUNT != 117");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1307,9 +1308,10 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "rope_flux(x)",
     "convrot(X,W,S)",
     "convrot(x)",
+    "block_sparse_attn(q,k,v,blocks,valid)",
 };
 
-static_assert(GGML_OP_COUNT == 116, "GGML_OP_COUNT != 116");
+static_assert(GGML_OP_COUNT == 117, "GGML_OP_COUNT != 117");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -5798,6 +5800,42 @@ struct ggml_tensor * ggml_arange(
     return result;
 }
 
+// ggml_block_sparse_attn
+
+struct ggml_tensor * ggml_block_sparse_attn(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * q,
+        struct ggml_tensor  * k,
+        struct ggml_tensor  * v,
+        struct ggml_tensor  * blocks,
+        struct ggml_tensor  * valid,
+        int32_t               block_size,
+        float                 scale) {
+    GGML_ASSERT(block_size > 0 && isfinite(scale));
+    GGML_ASSERT(q->type == GGML_TYPE_F32);
+    GGML_ASSERT(k->type == GGML_TYPE_F32 || k->type == GGML_TYPE_F16 || k->type == GGML_TYPE_BF16);
+    GGML_ASSERT(v->type == k->type);
+    GGML_ASSERT(ggml_are_same_shape(q, k) && ggml_are_same_shape(q, v));
+    GGML_ASSERT(ggml_is_contiguous(q) && ggml_is_contiguous(k) && ggml_is_contiguous(v));
+    GGML_ASSERT(blocks->type == GGML_TYPE_I32 && ggml_is_contiguous(blocks));
+    GGML_ASSERT(valid->type == GGML_TYPE_I32 && ggml_is_contiguous(valid));
+    GGML_ASSERT(ggml_is_vector(valid) && valid->ne[0] == q->ne[1]);
+    const int64_t nblocks = (q->ne[1] + block_size - 1) / block_size;
+    GGML_ASSERT(blocks->ne[0] == nblocks && blocks->ne[1] == nblocks);
+    GGML_ASSERT(blocks->ne[2] == q->ne[2] && blocks->ne[3] == q->ne[3]);
+
+    struct ggml_tensor * result = ggml_dup_tensor(ctx, q);
+    result->op = GGML_OP_BLOCK_SPARSE_ATTN;
+    result->src[0] = q;
+    result->src[1] = k;
+    result->src[2] = v;
+    result->src[3] = blocks;
+    result->src[4] = valid;
+    ggml_set_op_params_i32(result, 0, block_size);
+    ggml_set_op_params_f32(result, 1, scale);
+    return result;
+}
+
 // ggml_flash_attn_ext
 
 struct ggml_tensor * ggml_flash_attn_ext(
@@ -8174,6 +8212,15 @@ void ggml_graph_cpy(struct ggml_cgraph * src, struct ggml_cgraph * dst) {
 struct ggml_cgraph * ggml_graph_dup(struct ggml_context * ctx, struct ggml_cgraph * cgraph, bool force_grads) {
     struct ggml_cgraph * result = ggml_new_graph_custom(ctx, cgraph->size, cgraph->grads || force_grads);
     ggml_graph_cpy(cgraph, result);
+    return result;
+}
+
+struct ggml_cgraph * ggml_graph_dup_range(struct ggml_context * ctx, struct ggml_cgraph * cgraph, int first, int last) {
+    GGML_ASSERT(cgraph->grads == NULL);
+    GGML_ASSERT(first >= 0 && first <= last && last <= cgraph->n_nodes);
+    struct ggml_cgraph * result = ggml_graph_dup(ctx, cgraph, false);
+    memmove(result->nodes, result->nodes + first, (last - first) * sizeof(result->nodes[0]));
+    result->n_nodes = last - first;
     return result;
 }
 

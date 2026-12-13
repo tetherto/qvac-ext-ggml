@@ -3361,6 +3361,80 @@ bool _ggml_vec_tri_cmp</* GGML_TRI_TYPE_UPPER_DIAG */ 0>(const int i, const int 
     return i >= r;
 }
 
+// Correctness-first sparse kernel: one SIMD group per query, FP32 online
+// softmax, and no token-pair score/mask allocation. Skipped blocks load no K/V.
+template<typename T>
+kernel void kernel_block_sparse_attn(
+        constant ggml_metal_kargs_block_sparse_attn & args,
+        device const float * q,
+        device const char * k_data,
+        device const char * v_data,
+        device const int32_t * blocks,
+        device const int32_t * valid,
+        device float * out,
+        uint3 group [[threadgroup_position_in_grid]],
+        ushort sg [[simdgroup_index_in_threadgroup]],
+        ushort lane [[thread_index_in_simdgroup]]) {
+    device const T * k = (device const T *) k_data;
+    device const T * v = (device const T *) v_data;
+    const uint query = group.x * 4 + sg;
+    if (query >= uint(args.sequence)) {
+        return;
+    }
+    const ulong head_batch = ulong(group.z) * args.heads + group.y;
+    const ulong offset = (head_batch * args.sequence + query) * args.head_size;
+    if (!valid[query]) {
+        for (int c = lane; c < args.head_size; c += 32) {
+            out[offset + c] = 0.0f;
+        }
+        return;
+    }
+    float qr[8], acc[8];
+    const int count = args.head_size / 32;
+    for (int i = 0; i < count; ++i) {
+        qr[i] = q[offset + lane + i * 32];
+        acc[i] = 0.0f;
+    }
+    device const int32_t * mask = blocks + (head_batch * args.blocks + query / args.block_size) * args.blocks;
+    float maximum = -INFINITY, denominator = 0.0f;
+    for (int kb = 0; kb < args.blocks; ++kb) {
+        if (!mask[kb]) {
+            continue;
+        }
+        const int start = kb * args.block_size;
+        const int stop = start + min(args.sequence - start, args.block_size);
+        for (int j = start; j < stop; ++j) {
+            if (!valid[j]) {
+                continue;
+            }
+            const ulong key_offset = (head_batch * args.sequence + j) * args.head_size;
+            float dot = 0.0f;
+            for (int i = 0; i < count; ++i) {
+                dot += qr[i] * float(k[key_offset + lane + i * 32]);
+            }
+            dot = simd_sum(dot) * args.scale;
+            const float next_max = max(maximum, dot);
+            const float correction = exp(maximum - next_max);
+            const float probability = exp(dot - next_max);
+            denominator = denominator * correction + probability;
+            for (int i = 0; i < count; ++i) {
+                acc[i] = acc[i] * correction + probability * float(v[key_offset + lane + i * 32]);
+            }
+            maximum = next_max;
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        out[offset + lane + i * 32] = denominator > 0.0f ? acc[i] / denominator : 0.0f;
+    }
+}
+
+typedef decltype(kernel_block_sparse_attn<float>) kernel_block_sparse_attn_t;
+template [[host_name("kernel_block_sparse_attn_f32")]] kernel kernel_block_sparse_attn_t kernel_block_sparse_attn<float>;
+template [[host_name("kernel_block_sparse_attn_f16")]] kernel kernel_block_sparse_attn_t kernel_block_sparse_attn<half>;
+#if defined(GGML_METAL_HAS_BF16)
+template [[host_name("kernel_block_sparse_attn_bf16")]] kernel kernel_block_sparse_attn_t kernel_block_sparse_attn<bfloat>;
+#endif
+
 template<typename T, int ttype>
 kernel void kernel_tri(
         constant ggml_metal_kargs_tri & args,
@@ -12562,7 +12636,7 @@ kernel void kernel_mul_mm(
         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
 
     threadgroup S0 * sa = (threadgroup S0 *)(shmem);
-    threadgroup S1 * sb = (threadgroup S1 *)(shmem + 4096);
+    threadgroup S1 * sb = (threadgroup S1 *)(shmem + 64 * 32 * sizeof(S0));
 
     constexpr int NR0 = 64;
     constexpr int NR1 = 32;
@@ -13141,6 +13215,8 @@ kernel void kernel_mul_mm_id(
 typedef decltype(kernel_mul_mm<half, half4x4, simdgroup_half8x8, half, half2x4, simdgroup_half8x8, float4x4, 1, dequantize_f32, float, float4x4, float, float2x4>) mul_mm_t;
 
 template [[host_name("kernel_mul_mm_f32_f32")]]     kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   float4x4,      1,     dequantize_f32,     float,  float4x4,  float, float2x4>;
+// Explicit F32 precision must also retain F32 inputs in the shared tiles.
+template [[host_name("kernel_mul_mm_f32_f32_prec_f32")]] kernel mul_mm_t kernel_mul_mm<float, float4x4, simdgroup_float8x8, float, float2x4, simdgroup_float8x8, float4x4, 1, dequantize_f32, float, float4x4, float, float2x4>;
 template [[host_name("kernel_mul_mm_f16_f32")]]     kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   half4x4,       1,     dequantize_f16,     half,   half4x4,   float, float2x4>;
 #if defined(GGML_METAL_HAS_BF16)
 template [[host_name("kernel_mul_mm_bf16_f32")]]    kernel mul_mm_t kernel_mul_mm<bfloat, bfloat4x4, simdgroup_bfloat8x8, bfloat, bfloat2x4, simdgroup_bfloat8x8, bfloat4x4,     1,     dequantize_bf16,    bfloat, bfloat4x4, float, float2x4>;

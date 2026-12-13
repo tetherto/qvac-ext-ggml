@@ -1584,6 +1584,9 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
         case GGML_OP_ARANGE:
         case GGML_OP_ROLL:
             return true;
+        case GGML_OP_BLOCK_SPARSE_ATTN:
+            return has_simdgroup_reduction && op->src[0]->ne[0] <= 256 && op->src[0]->ne[0] % 32 == 0 &&
+                   op->ne[1] <= INT32_MAX && op->ne[2] <= INT32_MAX && op->ne[3] <= INT32_MAX;
         case GGML_OP_FLASH_ATTN_EXT:
             // for new head sizes, add checks here
             if (op->src[0]->ne[0] != 32 &&

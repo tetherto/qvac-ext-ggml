@@ -618,6 +618,8 @@ extern "C" {
         GGML_OP_MUL_MAT_CONVROT,
         GGML_OP_CONVROT,
 
+        GGML_OP_BLOCK_SPARSE_ATTN,
+
         GGML_OP_COUNT,
     };
 
@@ -2590,6 +2592,24 @@ extern "C" {
             float                 stop,
             float                 step);
 
+    // Exact block-sparse self-attention, with FP32 accumulation and output.
+    // All inputs must be contiguous. q is F32; k/v are both F32, F16 or BF16.
+    // q/k/v/res: [head_size, sequence, heads, batches] (output is not permuted).
+    // blocks: I32 [ceil(sequence/block_size), ceil(sequence/block_size), heads, batches],
+    //         key block varies fastest; nonzero entries enable a block pair.
+    // valid: I32 [sequence], shared by all heads/batches; zero excludes a key/query.
+    // Invalid queries and queries with no valid selected keys produce zero.
+    // No implicit diagonal, causal mask, broadcasting, or backward pass.
+    GGML_API struct ggml_tensor * ggml_block_sparse_attn(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * q,
+            struct ggml_tensor  * k,
+            struct ggml_tensor  * v,
+            struct ggml_tensor  * blocks,
+            struct ggml_tensor  * valid,
+            int32_t               block_size,
+            float                 scale);
+
     // q:    [n_embd_k, n_batch, n_head,    ne3 ]
     // k:    [n_embd_k, n_kv,    n_head_kv, ne3 ]
     // v:    [n_embd_v, n_kv,    n_head_kv, ne3 ] !! not transposed !!
@@ -3022,6 +3042,10 @@ extern "C" {
     GGML_API struct ggml_cgraph * ggml_new_graph       (struct ggml_context * ctx); // size = GGML_DEFAULT_GRAPH_SIZE, grads = false
     GGML_API struct ggml_cgraph * ggml_new_graph_custom(struct ggml_context * ctx, size_t size, bool grads);
     GGML_API struct ggml_cgraph * ggml_graph_dup       (struct ggml_context * ctx, struct ggml_cgraph * cgraph, bool force_grads);
+    // Execution slice [first, last). Shares tensors, preserves whole-graph use
+    // counts for safe backend fusion. Allocate the whole graph before executing
+    // its slices in order. Forward graphs only; no gradient graph is copied.
+    GGML_API struct ggml_cgraph * ggml_graph_dup_range (struct ggml_context * ctx, struct ggml_cgraph * cgraph, int first, int last);
     GGML_API void                 ggml_graph_cpy       (struct ggml_cgraph * src, struct ggml_cgraph * dst);
     GGML_API void                 ggml_graph_reset     (struct ggml_cgraph * cgraph); // set regular grads + optimizer momenta to 0, set loss grad to 1
     GGML_API void                 ggml_graph_clear     (struct ggml_cgraph * cgraph);

@@ -519,6 +519,10 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
             {
                 n_fuse = ggml_metal_op_tri(ctx, idx);
             } break;
+        case GGML_OP_BLOCK_SPARSE_ATTN:
+            {
+                n_fuse = ggml_metal_op_block_sparse_attn(ctx, idx);
+            } break;
         case GGML_OP_FLASH_ATTN_EXT:
             {
                 n_fuse = ggml_metal_op_flash_attn_ext(ctx, idx);
@@ -4875,6 +4879,30 @@ int ggml_metal_op_pad_reflect_1d(ggml_metal_op_t ctx, int idx) {
 
     ggml_metal_encoder_dispatch_threadgroups(enc, ne1, ne2, ne3, nth, 1, 1);
 
+    return 1;
+}
+
+int ggml_metal_op_block_sparse_attn(ggml_metal_op_t ctx, int idx) {
+    ggml_tensor * op = ctx->node(idx);
+    ggml_metal_kargs_block_sparse_attn args = {
+        (int32_t) op->ne[0], (int32_t) op->ne[1], (int32_t) op->ne[2],
+        (int32_t) op->src[3]->ne[0],
+        ggml_get_op_params_i32(op, 0), ggml_get_op_params_f32(op, 1),
+    };
+    char name[128];
+    snprintf(name, sizeof(name), "kernel_block_sparse_attn_%s", ggml_type_name(op->src[1]->type));
+    auto pipeline = ggml_metal_library_get_pipeline(ctx->lib, name);
+    if (!pipeline.pipeline) {
+        pipeline = ggml_metal_library_compile_pipeline(ctx->lib, name, name, nullptr);
+    }
+    ggml_metal_encoder_set_pipeline(ctx->enc, pipeline);
+    ggml_metal_encoder_set_bytes(ctx->enc, &args, sizeof(args), 0);
+    for (int i = 0; i < 5; ++i) {
+        ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op->src[i]), i + 1);
+    }
+    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op), 6);
+    // Four independent SIMD groups per threadgroup, one query per group.
+    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, (op->ne[1] + 3) / 4, op->ne[2], op->ne[3], 128, 1, 1);
     return 1;
 }
 
