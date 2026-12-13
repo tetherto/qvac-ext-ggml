@@ -1,6 +1,15 @@
 #ifndef GGML_METAL_IMPL
 #define GGML_METAL_IMPL
 
+struct ggml_metal_kargs_block_sparse_attn {
+    int32_t head_size;
+    int32_t sequence;
+    int32_t heads;
+    int32_t blocks;
+    int32_t block_size;
+    float scale;
+};
+
 // kernel parameters for mat-mat threadgroups
 //
 // TODO: become function constants

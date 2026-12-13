@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <vector>
 
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -19,6 +20,77 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
+
+// Exact selected-block attention. Online softmax uses O(head_size) scratch per
+// worker and never materializes a sequence-by-sequence matrix.
+void ggml_compute_forward_block_sparse_attn(const ggml_compute_params * params, ggml_tensor * dst) {
+    const auto * q = dst->src[0];
+    const auto * k = dst->src[1];
+    const auto * v = dst->src[2];
+    const auto * blocks = (const int32_t *) dst->src[3]->data;
+    const auto * valid  = (const int32_t *) dst->src[4]->data;
+    const int64_t d = q->ne[0], s = q->ne[1];
+    const int32_t block_size = ggml_get_op_params_i32(dst, 0);
+    const float scale = ggml_get_op_params_f32(dst, 1);
+    const int64_t nblocks = dst->src[3]->ne[0];
+    const int64_t rows = ggml_nrows(q);
+    const int64_t begin = rows * params->ith / params->nth;
+    const int64_t end = rows * (params->ith + 1) / params->nth;
+    const auto to_float = ggml_get_type_traits(k->type)->to_float;
+    std::vector<float> key(d), value(d);
+    for (int64_t row = begin; row < end; ++row) {
+        float * out = (float *) dst->data + row * d;
+        std::fill(out, out + d, 0.0f);
+        const int64_t query = row % s;
+        if (!valid[query]) {
+            continue;
+        }
+        const int64_t head_batch = row / s;
+        const float * qr = (const float *) q->data + row * d;
+        const auto * mask = blocks + (head_batch * nblocks + query / block_size) * nblocks;
+        float maximum = -INFINITY, denominator = 0.0f;
+        for (int64_t kb = 0; kb < nblocks; ++kb) {
+            if (!mask[kb]) {
+                continue;
+            }
+            for (int64_t j = kb * block_size; j < std::min(s, (kb + 1) * block_size); ++j) {
+                if (!valid[j]) {
+                    continue;
+                }
+                const int64_t offset = (head_batch * s + j) * d;
+                const float * kr;
+                const float * vr;
+                if (k->type == GGML_TYPE_F32) {
+                    kr = (const float *) k->data + offset;
+                    vr = (const float *) v->data + offset;
+                } else {
+                    to_float((const char *) k->data + offset * ggml_type_size(k->type), key.data(), d);
+                    to_float((const char *) v->data + offset * ggml_type_size(v->type), value.data(), d);
+                    kr = key.data();
+                    vr = value.data();
+                }
+                float dot = 0.0f;
+                for (int64_t c = 0; c < d; ++c) {
+                    dot += qr[c] * kr[c];
+                }
+                dot *= scale;
+                const float next_max = std::max(maximum, dot);
+                const float correction = std::exp(maximum - next_max);
+                const float probability = std::exp(dot - next_max);
+                denominator = denominator * correction + probability;
+                for (int64_t c = 0; c < d; ++c) {
+                    out[c] = out[c] * correction + probability * vr[c];
+                }
+                maximum = next_max;
+            }
+        }
+        if (denominator > 0.0f) {
+            for (int64_t c = 0; c < d; ++c) {
+                out[c] /= denominator;
+            }
+        }
+    }
+}
 
 // ggml_compute_forward_dup
 
